@@ -1,0 +1,384 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  USER
+  VENDOR
+  ADMIN
+}
+
+enum RequirementStatus {
+  DRAFT
+  PUBLISHED
+  MATCHING
+  MATCHED
+  BOOKED
+  COMPLETED
+  FULFILLED
+  CANCELLED
+}
+
+enum InvitationStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  EXPIRED
+}
+
+enum BookingStatus {
+  PENDING
+  CONFIRMED
+  IN_PROGRESS
+  COMPLETED
+  CANCELLED
+}
+
+enum ResponseStatus {
+  PENDING
+  ACCEPTED
+  REJECTED
+}
+
+enum AvailabilityStatus {
+  AVAILABLE
+  BUSY
+  HOLIDAY
+  BLOCKED
+}
+
+enum PaymentStatus {
+  PENDING
+  PARTIAL
+  PAID
+  REFUNDED
+}
+
+model User {
+  id        String @id @default(uuid())
+  email     String @unique
+  password  String
+  firstName String
+  lastName  String
+  role      Role   @default(USER)
+
+  vendors      Vendor[]
+  requirements Requirement[]
+  bookings     Booking[]
+  reviews      Review[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([email])
+  @@index([role])
+  @@index([deletedAt])
+}
+
+model City {
+  id      String @id @default(uuid())
+  name    String
+  state   String
+  country String
+
+  vendors      Vendor[]
+  requirements Requirement[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([name, state, country])
+  @@index([deletedAt])
+}
+
+model Category {
+  id   String @id @default(uuid())
+  name String @unique
+
+  vendors      VendorCategory[]
+  requirements Requirement[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([deletedAt])
+}
+
+/// Junction table linking vendors to the categories they serve, optimizing search and filtering.
+model VendorCategory {
+  id         String @id @default(uuid())
+  vendorId   String
+  categoryId String
+
+  vendor   Vendor   @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  category Category @relation(fields: [categoryId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([vendorId, categoryId])
+  @@index([categoryId])
+  @@index([deletedAt])
+}
+
+model Vendor {
+  id             String  @id @default(uuid())
+  userId         String  @unique
+  businessName   String
+  cityId         String
+  serviceRadius  Float
+  minBudget      Float
+  maxBudget      Float
+  experience     Int
+  averageRating  Float   @default(0.0)
+  responseRate   Float   @default(0.0)
+  acceptanceRate Float   @default(0.0)
+  activeStatus   Boolean @default(true)
+
+  // Intelligence Fields
+  completedEvents   Int @default(0)
+  cancelledBookings Int @default(0)
+  repeatCustomers   Int @default(0)
+
+  user         User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  city         City                 @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  profile      VendorProfile?
+  categories   VendorCategory[]
+  availability VendorAvailability[]
+  matches      Match[]
+  invitations  Invitation[]
+  responses    Response[]
+  bookings     Booking[]
+  reviews      Review[]
+  matchingLogs MatchingLog[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([cityId, activeStatus])
+  @@index([minBudget, maxBudget])
+  @@index([averageRating])
+  @@index([deletedAt])
+}
+
+model VendorProfile {
+  id              String  @id @default(uuid())
+  vendorId        String  @unique
+  description     String  @db.Text
+  portfolioImages Json?
+  portfolioUrl    String?
+  website         String?
+  socialLinks     Json?
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([deletedAt])
+}
+
+/// Manages vendor calendar and blocked dates to ensure accurate availability during matching.
+model VendorAvailability {
+  id            String             @id @default(uuid())
+  vendorId      String
+  startDate     DateTime
+  endDate       DateTime
+  isBooked      Boolean            @default(false)
+  status        AvailabilityStatus @default(AVAILABLE)
+  blockedReason String?
+  notes         String?
+
+  vendor Vendor @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([vendorId, startDate, endDate])
+  @@index([status])
+  @@index([deletedAt])
+}
+
+model Requirement {
+  id           String            @id @default(uuid())
+  userId       String
+  categoryId   String
+  cityId       String
+  venueAddress String?
+  latitude     Float?
+  longitude    Float?
+  eventDate    DateTime
+  eventTime    DateTime?
+  guestCount   Int
+  budget       Float
+  theme        String?
+  description  String            @db.Text
+  status       RequirementStatus @default(DRAFT)
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  category     Category      @relation(fields: [categoryId], references: [id], onDelete: Restrict)
+  city         City          @relation(fields: [cityId], references: [id], onDelete: Restrict)
+  matches      Match[]
+  invitations  Invitation[]
+  bookings     Booking[]
+  matchingLogs MatchingLog[]
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([userId])
+  @@index([cityId, categoryId])
+  @@index([status])
+  @@index([eventDate])
+  @@index([deletedAt])
+}
+
+/// Stores the results of the AI matching algorithm, linking a requirement to a vendor with scores.
+model Match {
+  id               String @id @default(uuid())
+  requirementId    String
+  vendorId         String
+  totalScore       Float
+  capabilityScore  Float
+  budgetScore      Float
+  performanceScore Float
+  locationScore    Float
+  experienceScore  Float
+  platformScore    Float
+  reason           Json
+  confidence       Float
+  rank             Int
+
+  requirement Requirement @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  vendor      Vendor      @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([requirementId, vendorId])
+  @@index([requirementId, totalScore])
+  @@index([requirementId, rank])
+  @@index([vendorId])
+  @@index([deletedAt])
+}
+
+model Invitation {
+  id            String           @id @default(uuid())
+  requirementId String
+  vendorId      String
+  status        InvitationStatus @default(PENDING)
+  message       String?          @db.Text
+
+  requirement Requirement @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  vendor      Vendor      @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  response    Response?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@unique([requirementId, vendorId])
+  @@index([status])
+  @@index([deletedAt])
+}
+
+model Response {
+  id           String         @id @default(uuid())
+  invitationId String         @unique
+  vendorId     String
+  status       ResponseStatus @default(PENDING)
+  message      String?        @db.Text
+  priceQuote   Float?
+
+  invitation Invitation @relation(fields: [invitationId], references: [id], onDelete: Cascade)
+  vendor     Vendor     @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([vendorId, status])
+  @@index([deletedAt])
+}
+
+model Booking {
+  id              String        @id @default(uuid())
+  requirementId   String
+  vendorId        String
+  userId          String
+  status          BookingStatus @default(PENDING)
+  paymentStatus   PaymentStatus @default(PENDING)
+  totalAmount     Float
+  advancePaid     Float         @default(0)
+  remainingAmount Float         @default(0)
+  bookingDate     DateTime
+
+  requirement Requirement @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  vendor      Vendor      @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  user        User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  review      Review?
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([vendorId, status])
+  @@index([status])
+  @@index([userId])
+  @@index([deletedAt])
+}
+
+model Review {
+  id        String  @id @default(uuid())
+  bookingId String  @unique
+  vendorId  String
+  userId    String
+  rating    Int
+  comment   String? @db.Text
+
+  booking Booking @relation(fields: [bookingId], references: [id], onDelete: Cascade)
+  vendor  Vendor  @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  deletedAt DateTime?
+
+  @@index([vendorId])
+  @@index([rating])
+  @@index([deletedAt])
+}
+
+/// Tracks historical executions of the AI matching engine for analytics and algorithm improvements.
+model MatchingLog {
+  id               String  @id @default(uuid())
+  requirementId    String
+  vendorId         String
+  totalScore       Float
+  confidence       Float
+  executionTime    Float
+  promptVersion    String?
+  algorithmVersion String?
+
+  requirement Requirement @relation(fields: [requirementId], references: [id], onDelete: Cascade)
+  vendor      Vendor      @relation(fields: [vendorId], references: [id], onDelete: Cascade)
+
+  createdAt DateTime @default(now())
+
+  @@index([requirementId])
+  @@index([vendorId])
+}
